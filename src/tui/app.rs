@@ -7,7 +7,7 @@ use ratatui::crossterm::event::Event;
 use ratatui::widgets::TableState;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::sources::{self, Aggregate, DateOrder, SearchResult, Source, SourceCategory};
+use crate::sources::{self, Aggregate, SearchResult, SortField, SortOrder, Source, SourceCategory};
 
 use super::download::{spawn_download, spawn_pause, spawn_remove};
 
@@ -78,6 +78,8 @@ pub enum InputMode {
     Normal,
     /// Typing in the search box.
     Editing,
+    /// Typing a filter for the results list.
+    Filtering,
 }
 
 /// Where a download stands.
@@ -163,12 +165,14 @@ pub struct App {
     pub input_mode: InputMode,
     pub category: Category,
 
-    /// Results as displayed: `fetched` in the chosen `date_order`.
+    /// Results as displayed: `fetched` narrowed by `filter`, in `sort` order.
     pub results: Vec<SearchResult>,
     /// Results in the order the sources returned them.
     fetched: Vec<SearchResult>,
-    /// Date sort, kept for the session; `None` is the default order.
-    pub date_order: Option<DateOrder>,
+    /// Kept for the session; `None` is the default order.
+    pub sort: Option<SortOrder>,
+    /// Words the displayed names must match; cleared by a new list.
+    pub filter: String,
     pub table_state: TableState,
     pub loading: bool,
     pub status: String,
@@ -212,7 +216,8 @@ impl App {
             category: Category::All,
             results: Vec::new(),
             fetched: Vec::new(),
-            date_order: None,
+            sort: None,
+            filter: String::new(),
             table_state: TableState::default(),
             loading: false,
             status: "Type a query and press Enter — or pick a category with ← / →".into(),
@@ -406,17 +411,15 @@ impl App {
         match res {
             Ok(agg) => {
                 self.fetched = agg.results;
-                self.apply_order();
-                if self.results.is_empty() {
-                    self.table_state.select(None);
+                self.refresh_view();
+                if self.fetched.is_empty() {
                     self.status = "No results found".into();
                 } else {
-                    self.table_state.select(Some(0));
                     let scope = match category {
                         Category::All => format!("\"{}\"", self.query.trim()),
                         c => c.title().to_string(),
                     };
-                    self.status = format!("{} results for {}", self.results.len(), scope);
+                    self.status = format!("{} results for {}", self.fetched.len(), scope);
                 }
                 for (source, _) in &agg.errors {
                     self.status.push_str(&format!(" · {source} failed"));
@@ -431,33 +434,87 @@ impl App {
         }
     }
 
-    fn apply_order(&mut self) {
+    /// Rebuild `results` from `fetched` and jump to the top.
+    fn refresh_view(&mut self) {
         self.results = self.fetched.clone();
-        if let Some(order) = self.date_order {
-            sources::sort_by_date(&mut self.results, order);
+        self.results.retain(|r| sources::matches(r, &self.filter));
+        if let Some(order) = self.sort {
+            sources::sort_results(&mut self.results, order);
+        }
+        self.table_state
+            .select((!self.results.is_empty()).then_some(0));
+    }
+
+    /// Fetch a different list, which starts unfiltered.
+    pub fn new_list(&mut self) {
+        self.filter.clear();
+        self.fetch();
+    }
+
+    pub fn filter_push(&mut self, c: char) {
+        self.filter.push(c);
+        self.refresh_view();
+    }
+
+    pub fn filter_pop(&mut self) {
+        self.filter.pop();
+        self.refresh_view();
+    }
+
+    pub fn clear_filter(&mut self) {
+        self.input_mode = InputMode::Normal;
+        if !self.filter.is_empty() {
+            self.filter.clear();
+            self.refresh_view();
         }
     }
 
-    /// Step through default → newest → oldest and jump to the top.
-    pub fn cycle_date_order(&mut self) {
-        let (next, label) = match self.date_order {
-            None => (Some(DateOrder::Newest), "newest first"),
-            Some(DateOrder::Newest) => (Some(DateOrder::Oldest), "oldest first"),
-            Some(DateOrder::Oldest) => (None, "default"),
+    /// Step through default → date → seeders → name.
+    pub fn cycle_sort(&mut self) {
+        let next = match self.sort.map(|o| o.field) {
+            None => Some(SortField::Date),
+            Some(SortField::Date) => Some(SortField::Seeders),
+            Some(SortField::Seeders) => Some(SortField::Name),
+            Some(SortField::Name) => None,
         };
-        self.date_order = next;
-        self.apply_order();
-        if !self.results.is_empty() {
-            self.table_state.select(Some(0));
+        self.set_sort(next.map(SortOrder::new));
+    }
+
+    pub fn reverse_sort(&mut self) {
+        match self.sort {
+            Some(order) => self.set_sort(Some(SortOrder {
+                descending: !order.descending,
+                ..order
+            })),
+            None => self.status = "Press o to pick a sort field".into(),
         }
+    }
+
+    fn set_sort(&mut self, sort: Option<SortOrder>) {
+        self.sort = sort;
+        self.refresh_view();
+        let label = match sort.map(|o| (o.field, o.descending)) {
+            None => "default",
+            Some((SortField::Date, true)) => "newest first",
+            Some((SortField::Date, false)) => "oldest first",
+            Some((SortField::Seeders, true)) => "most seeders first",
+            Some((SortField::Seeders, false)) => "fewest seeders first",
+            Some((SortField::Name, false)) => "name A→Z",
+            Some((SortField::Name, true)) => "name Z→A",
+        };
         self.status = format!("Order: {label}");
+    }
+
+    /// Number of fetched results, before filtering.
+    pub fn fetched_len(&self) -> usize {
+        self.fetched.len()
     }
 
     pub fn set_category(&mut self, category: Category) {
         if self.category != category {
             self.category = category;
             self.input_mode = InputMode::Normal;
-            self.fetch();
+            self.new_list();
         }
     }
 
@@ -738,28 +795,59 @@ mod tests {
     }
 
     #[test]
-    fn date_order_cycles_persists_and_restores_default() {
+    fn sort_cycles_reverses_and_persists() {
         let mut app = test_app();
-        let dated = |id: &str, added| SearchResult {
+        let row = |id: &str, seeders, added| SearchResult {
+            seeders,
             added: Some(added),
             ..torrent(id, id)
         };
-        let rows = || vec![dated("b", 2), dated("a", 1), dated("c", 3)];
+        let rows = || vec![row("b", 3, 2), row("a", 2, 1), row("c", 1, 3)];
         let ids = |app: &App| app.results.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
         app.apply_results(app.gen, Category::Video, ok(rows()));
+        app.reverse_sort();
+        assert_eq!(ids(&app), ["b", "a", "c"]);
         app.select_next();
 
-        app.cycle_date_order();
+        app.cycle_sort();
         assert_eq!(ids(&app), ["c", "b", "a"]);
         assert_eq!(app.table_state.selected(), Some(0));
-
         app.apply_results(app.gen, Category::Video, ok(rows()));
         assert_eq!(ids(&app), ["c", "b", "a"]);
-
-        app.cycle_date_order();
+        app.reverse_sort();
         assert_eq!(ids(&app), ["a", "b", "c"]);
-        app.cycle_date_order();
+        app.cycle_sort();
         assert_eq!(ids(&app), ["b", "a", "c"]);
+        app.cycle_sort();
+        assert_eq!(ids(&app), ["a", "b", "c"]);
+        app.cycle_sort();
+        assert_eq!(app.sort, None);
+        assert_eq!(ids(&app), ["b", "a", "c"]);
+    }
+
+    #[test]
+    fn filter_narrows_and_is_cleared_by_a_new_list() {
+        let mut app = test_app();
+        let rows = || vec![torrent("1", "Ubuntu"), torrent("2", "Debian")];
+        app.apply_results(app.gen, Category::Video, ok(rows()));
+        "deb".chars().for_each(|c| app.filter_push(c));
+        assert_eq!(app.results.len(), 1);
+        assert_eq!(app.selected().map(|r| r.name.as_str()), Some("Debian"));
+
+        app.filter_push('x');
+        assert_eq!(app.table_state.selected(), None);
+        app.filter_pop();
+
+        // A refetch of the same list keeps it.
+        app.apply_results(app.gen, Category::Video, ok(rows()));
+        assert_eq!(app.results.len(), 1);
+
+        app.clear_filter();
+        assert_eq!(app.results.len(), 2);
+
+        app.filter_push('d');
+        app.new_list();
+        assert_eq!(app.filter, "");
     }
 
     #[test]

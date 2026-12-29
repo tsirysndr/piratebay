@@ -193,22 +193,55 @@ pub struct Aggregate {
     pub errors: Vec<(&'static str, ApiError)>,
 }
 
-/// Direction for [`sort_by_date`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DateOrder {
-    Newest,
-    Oldest,
+pub enum SortField {
+    Date,
+    Seeders,
+    Name,
 }
 
-/// Stable sort by upload date. Undated results go last in both directions.
-pub fn sort_by_date(results: &mut [SearchResult], order: DateOrder) {
-    results.sort_by(|a, b| match (a.added, b.added) {
-        (Some(a), Some(b)) => match order {
-            DateOrder::Newest => b.cmp(&a),
-            DateOrder::Oldest => a.cmp(&b),
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SortOrder {
+    pub field: SortField,
+    pub descending: bool,
+}
+
+impl SortOrder {
+    /// The most useful direction for `field`: newest, most seeders, A→Z.
+    pub fn new(field: SortField) -> Self {
+        SortOrder {
+            field,
+            descending: field != SortField::Name,
+        }
+    }
+}
+
+/// Stable sort, so ties keep their order. Names ignore case; undated results
+/// go last in both directions.
+pub fn sort_results(results: &mut [SearchResult], order: SortOrder) {
+    let directed = |o: std::cmp::Ordering| if order.descending { o.reverse() } else { o };
+    results.sort_by(|a, b| match order.field {
+        SortField::Date => match (a.added, b.added) {
+            (Some(a), Some(b)) => directed(a.cmp(&b)),
+            (a, b) => b.is_some().cmp(&a.is_some()),
         },
-        (a, b) => b.is_some().cmp(&a.is_some()),
+        SortField::Seeders => directed(a.seeders.cmp(&b.seeders)),
+        SortField::Name => directed(a.name.to_lowercase().cmp(&b.name.to_lowercase())),
     });
+}
+
+/// Whether the name satisfies every word of `filter`, ignoring case. A
+/// `-word` must be absent.
+pub fn matches(result: &SearchResult, filter: &str) -> bool {
+    let name = result.name.to_lowercase();
+    filter
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| match word.strip_prefix('-') {
+            Some("") => true,
+            Some(excluded) => !name.contains(excluded),
+            None => name.contains(word),
+        })
 }
 
 /// Search every source concurrently; results are merged by [`merge`] and
@@ -319,21 +352,39 @@ mod tests {
     }
 
     #[test]
-    fn sort_by_date_puts_undated_last() {
-        let dated = |hash, added| SearchResult {
+    fn sort_results_by_each_field() {
+        let row = |name: &str, seeders, added| SearchResult {
             added,
-            ..result("tpb", hash, 0)
+            ..result("tpb", name, seeders)
         };
         let mut rows = vec![
-            dated("none", None),
-            dated("old", Some(1)),
-            dated("new", Some(2)),
+            row("beta", 5, None),
+            row("Alpha", 1, Some(2)),
+            row("gamma", 9, Some(1)),
         ];
-        let ids = |rows: &[SearchResult]| rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
-        sort_by_date(&mut rows, DateOrder::Newest);
-        assert_eq!(ids(&rows), ["new", "old", "none"]);
-        sort_by_date(&mut rows, DateOrder::Oldest);
-        assert_eq!(ids(&rows), ["old", "new", "none"]);
+        let mut sorted = |field, descending| {
+            sort_results(&mut rows, SortOrder { field, descending });
+            rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(sorted(SortField::Date, true), ["Alpha", "gamma", "beta"]);
+        assert_eq!(sorted(SortField::Date, false), ["gamma", "Alpha", "beta"]);
+        assert_eq!(sorted(SortField::Seeders, true), ["gamma", "beta", "Alpha"]);
+        assert_eq!(
+            sorted(SortField::Seeders, false),
+            ["Alpha", "beta", "gamma"]
+        );
+        assert_eq!(sorted(SortField::Name, false), ["Alpha", "beta", "gamma"]);
+        assert_eq!(sorted(SortField::Name, true), ["gamma", "beta", "Alpha"]);
+    }
+
+    #[test]
+    fn matches_requires_words_and_rejects_excluded_ones() {
+        let r = result("tpb", "Ubuntu 24.04 AMD64", 0);
+        assert!(matches(&r, ""));
+        assert!(matches(&r, "amd64 UBUNTU"));
+        assert!(matches(&r, "ubuntu -arm -"));
+        assert!(!matches(&r, "ubuntu -amd"));
+        assert!(!matches(&r, "debian"));
     }
 
     #[test]

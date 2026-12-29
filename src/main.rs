@@ -6,7 +6,7 @@ use piratebay::{
     download::download,
     formater::{format_result, format_results},
     pirateclient::{ApiError, PirateClient},
-    sources::{self, Aggregate, DateOrder, SourceCategory},
+    sources::{self, Aggregate, SortField, SortOrder, SourceCategory},
     tui,
 };
 
@@ -34,16 +34,37 @@ fn theme_styles() -> Styles {
 fn sort_arg() -> Arg {
     Arg::new("sort")
         .long("sort")
-        .help("Sort the fetched results by upload date")
+        .help("Sort the fetched results")
         .value_name("ORDER")
-        .value_parser(["date-desc", "date-asc"])
+        .value_parser([
+            "date-desc",
+            "date-asc",
+            "seeders-desc",
+            "seeders-asc",
+            "name-desc",
+            "name-asc",
+        ])
 }
 
-fn date_order(matches: &ArgMatches) -> Option<DateOrder> {
-    match matches.get_one::<String>("sort")?.as_str() {
-        "date-asc" => Some(DateOrder::Oldest),
-        _ => Some(DateOrder::Newest),
-    }
+fn filter_arg() -> Arg {
+    Arg::new("filter")
+        .long("filter")
+        .help("Keep fetched results whose name has every word; -word excludes")
+        .value_name("WORDS")
+        .allow_hyphen_values(true)
+}
+
+fn sort_order(matches: &ArgMatches) -> Option<SortOrder> {
+    let (field, direction) = matches.get_one::<String>("sort")?.split_once('-')?;
+    let field = match field {
+        "date" => SortField::Date,
+        "seeders" => SortField::Seeders,
+        _ => SortField::Name,
+    };
+    Some(SortOrder {
+        field,
+        descending: direction == "desc",
+    })
 }
 
 fn cli() -> Command {
@@ -94,7 +115,8 @@ Search and download torrents from The Pirate Bay, Nyaa, Bitsearch, LimeTorrents 
                         .required(false)
                         .index(2),
                 )
-                .arg(sort_arg()),
+                .arg(sort_arg())
+                .arg(filter_arg()),
         )
         .subcommand(
             Command::new("info")
@@ -176,7 +198,8 @@ Search and download torrents from The Pirate Bay, Nyaa, Bitsearch, LimeTorrents 
                         .help("List torrents in other category")
                         .action(ArgAction::SetTrue),
                 )
-                .arg(sort_arg()),
+                .arg(sort_arg())
+                .arg(filter_arg()),
         )
         .arg(
             Arg::new("source")
@@ -222,7 +245,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let json = json || sub_matches.get_flag("json");
             let query = sub_matches.get_one::<String>("query").unwrap();
             let agg = sources::search_all(&sources, query).await?;
-            print_aggregate(agg, json, date_order(sub_matches));
+            print_aggregate(agg, json, sub_matches);
         }
         Some(("info", sub_matches)) => {
             let json = json || sub_matches.get_flag("json");
@@ -251,7 +274,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             for (flag, category) in flags {
                 if sub_matches.get_flag(flag) {
                     match sources::browse_all(&sources, category).await {
-                        Ok(agg) => print_aggregate(agg, json, date_order(sub_matches)),
+                        Ok(agg) => print_aggregate(agg, json, sub_matches),
                         Err(ApiError::Unsupported) => {
                             eprintln!("warning: --{flag} is not available on the selected sources")
                         }
@@ -267,9 +290,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Print merged results, warning on stderr about sources that failed.
-fn print_aggregate(mut agg: Aggregate, json: bool, order: Option<DateOrder>) {
-    if let Some(order) = order {
-        sources::sort_by_date(&mut agg.results, order);
+fn print_aggregate(mut agg: Aggregate, json: bool, args: &ArgMatches) {
+    if let Some(filter) = args.get_one::<String>("filter") {
+        agg.results.retain(|r| sources::matches(r, filter));
+    }
+    if let Some(order) = sort_order(args) {
+        sources::sort_results(&mut agg.results, order);
     }
     for (source, err) in &agg.errors {
         eprintln!("warning: {source}: {err}");
