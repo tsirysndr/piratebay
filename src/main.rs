@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
 use clap::builder::styling::{Color, Effects, RgbColor, Styles};
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command};
 use piratebay::{
     download::download,
     formater::{format_result, format_results},
     pirateclient::{ApiError, PirateClient},
-    sources::{self, Aggregate, SourceCategory},
+    sources::{self, Aggregate, DateOrder, SourceCategory},
     tui,
 };
 
@@ -29,6 +29,21 @@ fn theme_styles() -> Styles {
         .error(C_ERROR.on_default() | Effects::BOLD)
         .valid(C_HIGHLIGHT.on_default() | Effects::BOLD)
         .invalid(C_LINK.on_default() | Effects::BOLD)
+}
+
+fn sort_arg() -> Arg {
+    Arg::new("sort")
+        .long("sort")
+        .help("Sort the fetched results by upload date")
+        .value_name("ORDER")
+        .value_parser(["date-desc", "date-asc"])
+}
+
+fn date_order(matches: &ArgMatches) -> Option<DateOrder> {
+    match matches.get_one::<String>("sort")?.as_str() {
+        "date-asc" => Some(DateOrder::Oldest),
+        _ => Some(DateOrder::Newest),
+    }
 }
 
 fn cli() -> Command {
@@ -78,7 +93,8 @@ Search and download torrents from The Pirate Bay, Nyaa, Bitsearch, LimeTorrents 
                         .help("The search category")
                         .required(false)
                         .index(2),
-                ),
+                )
+                .arg(sort_arg()),
         )
         .subcommand(
             Command::new("info")
@@ -159,7 +175,8 @@ Search and download torrents from The Pirate Bay, Nyaa, Bitsearch, LimeTorrents 
                         .long("other")
                         .help("List torrents in other category")
                         .action(ArgAction::SetTrue),
-                ),
+                )
+                .arg(sort_arg()),
         )
         .arg(
             Arg::new("source")
@@ -204,7 +221,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(("search", sub_matches)) => {
             let json = json || sub_matches.get_flag("json");
             let query = sub_matches.get_one::<String>("query").unwrap();
-            print_aggregate(sources::search_all(&sources, query).await?, json);
+            let agg = sources::search_all(&sources, query).await?;
+            print_aggregate(agg, json, date_order(sub_matches));
         }
         Some(("info", sub_matches)) => {
             let json = json || sub_matches.get_flag("json");
@@ -233,7 +251,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             for (flag, category) in flags {
                 if sub_matches.get_flag(flag) {
                     match sources::browse_all(&sources, category).await {
-                        Ok(agg) => print_aggregate(agg, json),
+                        Ok(agg) => print_aggregate(agg, json, date_order(sub_matches)),
                         Err(ApiError::Unsupported) => {
                             eprintln!("warning: --{flag} is not available on the selected sources")
                         }
@@ -249,7 +267,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Print merged results, warning on stderr about sources that failed.
-fn print_aggregate(agg: Aggregate, json: bool) {
+fn print_aggregate(mut agg: Aggregate, json: bool, order: Option<DateOrder>) {
+    if let Some(order) = order {
+        sources::sort_by_date(&mut agg.results, order);
+    }
     for (source, err) in &agg.errors {
         eprintln!("warning: {source}: {err}");
     }

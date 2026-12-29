@@ -193,6 +193,24 @@ pub struct Aggregate {
     pub errors: Vec<(&'static str, ApiError)>,
 }
 
+/// Direction for [`sort_by_date`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DateOrder {
+    Newest,
+    Oldest,
+}
+
+/// Stable sort by upload date. Undated results go last in both directions.
+pub fn sort_by_date(results: &mut [SearchResult], order: DateOrder) {
+    results.sort_by(|a, b| match (a.added, b.added) {
+        (Some(a), Some(b)) => match order {
+            DateOrder::Newest => b.cmp(&a),
+            DateOrder::Oldest => a.cmp(&b),
+        },
+        (a, b) => b.is_some().cmp(&a.is_some()),
+    });
+}
+
 /// Search every source concurrently; results are merged by [`merge`] and
 /// ranked by seeders.
 pub async fn search_all(sources: &[Arc<dyn Source>], query: &str) -> Result<Aggregate, ApiError> {
@@ -218,7 +236,8 @@ pub async fn browse_all(
 }
 
 /// Combine per-source batches: torrents seen on several sources (same info
-/// hash) are kept once, with the highest peer counts. A single batch keeps the
+/// hash) are kept once, with the highest peer counts; a missing date is taken
+/// from a duplicate. A single batch keeps the
 /// source's own ordering; several are sorted with `order`.
 ///
 /// Sources that don't support the request are skipped; failures are reported
@@ -242,10 +261,15 @@ fn merge(
             }
         };
         answered += 1;
-        for r in batch {
+        for mut r in batch {
             match by_hash.get(&r.info_hash.to_lowercase()) {
-                Some(&i) if results[i].seeders >= r.seeders => {}
-                Some(&i) => results[i] = r,
+                Some(&i) if results[i].seeders >= r.seeders => {
+                    results[i].added = results[i].added.or(r.added);
+                }
+                Some(&i) => {
+                    r.added = r.added.or(results[i].added);
+                    results[i] = r;
+                }
                 None => {
                     by_hash.insert(r.info_hash.to_lowercase(), results.len());
                     results.push(r);
@@ -292,6 +316,43 @@ mod tests {
 
     fn by_seeders(a: &SearchResult, b: &SearchResult) -> std::cmp::Ordering {
         b.seeders.cmp(&a.seeders)
+    }
+
+    #[test]
+    fn sort_by_date_puts_undated_last() {
+        let dated = |hash, added| SearchResult {
+            added,
+            ..result("tpb", hash, 0)
+        };
+        let mut rows = vec![
+            dated("none", None),
+            dated("old", Some(1)),
+            dated("new", Some(2)),
+        ];
+        let ids = |rows: &[SearchResult]| rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        sort_by_date(&mut rows, DateOrder::Newest);
+        assert_eq!(ids(&rows), ["new", "old", "none"]);
+        sort_by_date(&mut rows, DateOrder::Oldest);
+        assert_eq!(ids(&rows), ["old", "new", "none"]);
+    }
+
+    #[test]
+    fn merge_fills_missing_date_from_duplicate() {
+        let dated = |seeders, added| SearchResult {
+            added,
+            ..result("tpb", "a", seeders)
+        };
+        for (first, second) in [
+            (dated(9, None), dated(1, Some(5))),
+            (dated(1, Some(5)), dated(9, None)),
+        ] {
+            let agg = merge(
+                vec![("tpb", Ok(vec![first])), ("nyaa", Ok(vec![second]))],
+                by_seeders,
+            )
+            .unwrap();
+            assert_eq!((agg.results[0].seeders, agg.results[0].added), (9, Some(5)));
+        }
     }
 
     #[test]

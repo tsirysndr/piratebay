@@ -155,6 +155,7 @@ per-torrent progress bars — all driven from the keyboard.
 | `g` `G`            | Jump to top / bottom                  |
 | `←` `→` or `Tab`   | Previous / next category              |
 | `s`                | Cycle the source (all / one at a time) |
+| `o`                | Order by date (newest / oldest / off) |
 | `d`                | Download the selected torrent         |
 | `c` or `y`         | Copy the magnet link to the clipboard |
 | `t`                | Focus the downloads panel             |
@@ -189,6 +190,7 @@ Quitting while downloads are running asks for confirmation first.
 ```bash
 piratebay search "debian 12"
 piratebay search "ubuntu" --json
+piratebay search "ubuntu" --sort date-desc   # or date-asc; also on `category`
 ```
 
 ## Get torrent info (and magnet link)

@@ -8,6 +8,8 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 
+use crate::sources::DateOrder;
+
 use super::app::{App, Category, Confirm, DlState, Download, Focus, InputMode};
 
 // Dark-canvas palette: teal primary, cyan secondary, purple accent, green
@@ -198,7 +200,11 @@ fn render_results(f: &mut Frame, app: &mut App, area: Rect) {
         Cell::from("Category"),
         Cell::from("Name"),
         Cell::from("Size"),
-        Cell::from("Uploaded"),
+        Cell::from(match app.date_order {
+            None => "Uploaded",
+            Some(DateOrder::Newest) => "Uploaded ↓",
+            Some(DateOrder::Oldest) => "Uploaded ↑",
+        }),
         Cell::from("SE"),
         Cell::from("LE"),
         Cell::from("Uploader"),
@@ -500,6 +506,7 @@ fn render_help(f: &mut Frame) {
         key("g  G", "jump to top / bottom"),
         key("← →", "previous / next category"),
         key("s", "cycle source (all / one at a time)"),
+        key("o", "order by date (newest / oldest / off)"),
         key("d", "download the selected torrent"),
         key("c  or  y", "copy magnet link to clipboard"),
         key("t", "focus the downloads panel"),

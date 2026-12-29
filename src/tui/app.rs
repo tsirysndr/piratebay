@@ -7,7 +7,7 @@ use ratatui::crossterm::event::Event;
 use ratatui::widgets::TableState;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::sources::{self, Aggregate, SearchResult, Source, SourceCategory};
+use crate::sources::{self, Aggregate, DateOrder, SearchResult, Source, SourceCategory};
 
 use super::download::{spawn_download, spawn_pause, spawn_remove};
 
@@ -163,7 +163,12 @@ pub struct App {
     pub input_mode: InputMode,
     pub category: Category,
 
+    /// Results as displayed: `fetched` in the chosen `date_order`.
     pub results: Vec<SearchResult>,
+    /// Results in the order the sources returned them.
+    fetched: Vec<SearchResult>,
+    /// Date sort, kept for the session; `None` is the default order.
+    pub date_order: Option<DateOrder>,
     pub table_state: TableState,
     pub loading: bool,
     pub status: String,
@@ -206,6 +211,8 @@ impl App {
             input_mode: InputMode::Editing,
             category: Category::All,
             results: Vec::new(),
+            fetched: Vec::new(),
+            date_order: None,
             table_state: TableState::default(),
             loading: false,
             status: "Type a query and press Enter — or pick a category with ← / →".into(),
@@ -367,6 +374,7 @@ impl App {
         let query = self.query.trim().to_string();
 
         if category == Category::All && query.is_empty() {
+            self.fetched.clear();
             self.results.clear();
             self.loading = false;
             self.status = "Type a query and press Enter — or pick a category with ← / →".into();
@@ -397,7 +405,8 @@ impl App {
         self.loading = false;
         match res {
             Ok(agg) => {
-                self.results = agg.results;
+                self.fetched = agg.results;
+                self.apply_order();
                 if self.results.is_empty() {
                     self.table_state.select(None);
                     self.status = "No results found".into();
@@ -414,11 +423,34 @@ impl App {
                 }
             }
             Err(e) => {
+                self.fetched.clear();
                 self.results.clear();
                 self.table_state.select(None);
                 self.status = format!("Error: {e}");
             }
         }
+    }
+
+    fn apply_order(&mut self) {
+        self.results = self.fetched.clone();
+        if let Some(order) = self.date_order {
+            sources::sort_by_date(&mut self.results, order);
+        }
+    }
+
+    /// Step through default → newest → oldest and jump to the top.
+    pub fn cycle_date_order(&mut self) {
+        let (next, label) = match self.date_order {
+            None => (Some(DateOrder::Newest), "newest first"),
+            Some(DateOrder::Newest) => (Some(DateOrder::Oldest), "oldest first"),
+            Some(DateOrder::Oldest) => (None, "default"),
+        };
+        self.date_order = next;
+        self.apply_order();
+        if !self.results.is_empty() {
+            self.table_state.select(Some(0));
+        }
+        self.status = format!("Order: {label}");
     }
 
     pub fn set_category(&mut self, category: Category) {
@@ -703,6 +735,31 @@ mod tests {
         assert_eq!(app.table_state.selected(), Some(0));
         assert!(app.status.contains("2 results for Video"));
         assert!(!app.loading);
+    }
+
+    #[test]
+    fn date_order_cycles_persists_and_restores_default() {
+        let mut app = test_app();
+        let dated = |id: &str, added| SearchResult {
+            added: Some(added),
+            ..torrent(id, id)
+        };
+        let rows = || vec![dated("b", 2), dated("a", 1), dated("c", 3)];
+        let ids = |app: &App| app.results.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        app.apply_results(app.gen, Category::Video, ok(rows()));
+        app.select_next();
+
+        app.cycle_date_order();
+        assert_eq!(ids(&app), ["c", "b", "a"]);
+        assert_eq!(app.table_state.selected(), Some(0));
+
+        app.apply_results(app.gen, Category::Video, ok(rows()));
+        assert_eq!(ids(&app), ["c", "b", "a"]);
+
+        app.cycle_date_order();
+        assert_eq!(ids(&app), ["a", "b", "c"]);
+        app.cycle_date_order();
+        assert_eq!(ids(&app), ["b", "a", "c"]);
     }
 
     #[test]

@@ -236,6 +236,7 @@ fn handle_term(app: &mut App, ev: Event) {
             KeyCode::Char('c') | KeyCode::Char('y') => app.copy_magnet(),
             KeyCode::Char('r') => app.fetch(),
             KeyCode::Char('s') => app.cycle_source(),
+            KeyCode::Char('o') => app.cycle_date_order(),
             KeyCode::Enter => {
                 if app.selected().is_some() {
                     app.show_detail = true;
