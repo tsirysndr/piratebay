@@ -189,7 +189,7 @@ fn handle_term(app: &mut App, ev: Event) {
             KeyCode::Enter => {
                 app.input_mode = InputMode::Normal;
                 app.category = Category::All;
-                app.fetch();
+                app.new_list();
             }
             KeyCode::Backspace => app.input_backspace(),
             KeyCode::Delete => app.input_delete(),
@@ -198,6 +198,13 @@ fn handle_term(app: &mut App, ev: Event) {
             KeyCode::Home => app.input_home(),
             KeyCode::End => app.input_end(),
             KeyCode::Char(c) => app.input_insert(c),
+            _ => {}
+        },
+        InputMode::Filtering => match key.code {
+            KeyCode::Esc => app.clear_filter(),
+            KeyCode::Enter => app.input_mode = InputMode::Normal,
+            KeyCode::Backspace => app.filter_pop(),
+            KeyCode::Char(c) => app.filter_push(c),
             _ => {}
         },
         InputMode::Normal if app.focus == Focus::Downloads => match key.code {
@@ -236,13 +243,16 @@ fn handle_term(app: &mut App, ev: Event) {
             KeyCode::Char('c') | KeyCode::Char('y') => app.copy_magnet(),
             KeyCode::Char('r') => app.fetch(),
             KeyCode::Char('s') => app.cycle_source(),
+            KeyCode::Char('o') => app.cycle_sort(),
+            KeyCode::Char('O') => app.reverse_sort(),
+            KeyCode::Char('f') => app.input_mode = InputMode::Filtering,
             KeyCode::Enter => {
                 if app.selected().is_some() {
                     app.show_detail = true;
                 }
             }
             KeyCode::Char('?') => app.show_help = true,
-            KeyCode::Esc => {}
+            KeyCode::Esc => app.clear_filter(),
             _ => {}
         },
     }

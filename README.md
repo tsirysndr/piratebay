@@ -149,12 +149,15 @@ per-torrent progress bars — all driven from the keyboard.
 | ------------------ | ------------------------------------- |
 | `/` or `i`         | Focus the search box                  |
 | `Enter`            | Run search / open the detail popup    |
-| `Esc`              | Leave the search box / close a popup  |
+| `Esc`              | Leave the search box / close a popup / clear the filter |
 | `↑` `↓` or `j` `k` | Move the selection                    |
 | `PgUp` `PgDn`      | Jump by a page                        |
 | `g` `G`            | Jump to top / bottom                  |
 | `←` `→` or `Tab`   | Previous / next category              |
 | `s`                | Cycle the source (all / one at a time) |
+| `o`                | Sort by date / seeders / name / off   |
+| `O`                | Reverse the sort                      |
+| `f`                | Filter by name (`-word` excludes)     |
 | `d`                | Download the selected torrent         |
 | `c` or `y`         | Copy the magnet link to the clipboard |
 | `t`                | Focus the downloads panel             |
@@ -189,6 +192,8 @@ Quitting while downloads are running asks for confirmation first.
 ```bash
 piratebay search "debian 12"
 piratebay search "ubuntu" --json
+piratebay search "ubuntu" --sort seeders-desc   # date|seeders|name, -desc|-asc
+piratebay search "ubuntu" --filter "amd64 -beta"   # both also on `category`
 ```
 
 ## Get torrent info (and magnet link)

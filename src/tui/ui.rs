@@ -8,6 +8,8 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 
+use crate::sources::SortField;
+
 use super::app::{App, Category, Confirm, DlState, Download, Focus, InputMode};
 
 // Dark-canvas palette: teal primary, cyan secondary, purple accent, green
@@ -166,10 +168,19 @@ fn render_results(f: &mut Frame, app: &mut App, area: Rect) {
     let title = if app.loading {
         Span::styled(" ⟳ loading… ", Style::default().fg(LINK).bold())
     } else {
-        Span::styled(
-            format!(" Results ({}) ", app.results.len()),
-            Style::default().fg(SKY).bold(),
-        )
+        let filtering = app.input_mode == InputMode::Filtering;
+        let text = if filtering || !app.filter.is_empty() {
+            format!(
+                " Results ({}/{}) · filter: {}{} ",
+                app.results.len(),
+                app.fetched_len(),
+                app.filter,
+                if filtering { "▏" } else { "" }
+            )
+        } else {
+            format!(" Results ({}) ", app.results.len())
+        };
+        Span::styled(text, Style::default().fg(SKY).bold())
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -180,6 +191,8 @@ fn render_results(f: &mut Frame, app: &mut App, area: Rect) {
     if app.results.is_empty() {
         let msg = if app.loading {
             "Fetching torrents…"
+        } else if app.fetched_len() > 0 {
+            "No results match the filter.\n\nPress  Esc  to clear it."
         } else {
             "No torrents to show.\n\nPress  /  to search, or  ← →  to browse a category."
         };
@@ -192,14 +205,22 @@ fn render_results(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
+    let column = |field: SortField, title: &str| {
+        Cell::from(match app.sort {
+            Some(o) if o.field == field => {
+                format!("{title} {}", if o.descending { "↓" } else { "↑" })
+            }
+            _ => title.to_string(),
+        })
+    };
     let header = Row::new(vec![
         Cell::from(""),
         Cell::from("Src"),
         Cell::from("Category"),
-        Cell::from("Name"),
+        column(SortField::Name, "Name"),
         Cell::from("Size"),
-        Cell::from("Uploaded"),
-        Cell::from("SE"),
+        column(SortField::Date, "Uploaded"),
+        column(SortField::Seeders, "SE"),
         Cell::from("LE"),
         Cell::from("Uploader"),
     ])
@@ -480,7 +501,7 @@ fn render_detail(f: &mut Frame, app: &App) {
 }
 
 fn render_help(f: &mut Frame) {
-    let area = centered_rect(56, 62, f.area());
+    let area = centered_rect(56, 70, f.area());
     f.render_widget(Clear, area);
 
     let key = |k: &'static str, d: &'static str| -> Line<'static> {
@@ -500,6 +521,9 @@ fn render_help(f: &mut Frame) {
         key("g  G", "jump to top / bottom"),
         key("← →", "previous / next category"),
         key("s", "cycle source (all / one at a time)"),
+        key("o", "sort by date / seeders / name / off"),
+        key("O", "reverse the sort"),
+        key("f", "filter results (-word excludes)"),
         key("d", "download the selected torrent"),
         key("c  or  y", "copy magnet link to clipboard"),
         key("t", "focus the downloads panel"),
