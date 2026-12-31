@@ -42,7 +42,7 @@
           inherit src;
 
           pname = "piratebay";
-          version = "0.5.0";
+          version = "0.5.1";
 
           buildInputs = [
           ] ++ lib.optionals pkgs.stdenv.isDarwin [
